@@ -109,6 +109,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with TickerProviderStat
         maxScrollControllers = diff + remainingDaysInCurrentMonth + daysInNextMonth + 10;
       }
     }
+    // ignore: always_specify_types
     _scrollControllers = List.generate(maxScrollControllers, (int index) => ScrollController());
 
     return Scaffold(

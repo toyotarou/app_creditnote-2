@@ -97,7 +97,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with TickerProviderStat
     Future(_init);
 
     // ignore: always_specify_types
-    _scrollControllers = List.generate(1000, (int index) => ScrollController());
+    int maxScrollControllers = 1000;
+    if (settingConfigMap['start_yearmonth'] != null && settingConfigMap['start_yearmonth'] != '') {
+      final List<String> exYearmonth = settingConfigMap['start_yearmonth']!.split('-');
+      if (exYearmonth.length > 1 && exYearmonth[0] != '' && exYearmonth[1] != '') {
+        final DateTime firstDate = DateTime(exYearmonth[0].toInt(), exYearmonth[1].toInt());
+        final int diff = DateTime.now().difference(firstDate).inDays;
+        final int remainingDaysInCurrentMonth =
+            DateTime(DateTime.now().year, DateTime.now().month + 1, 0).day - DateTime.now().day;
+        final int daysInNextMonth = DateTime(DateTime.now().year, DateTime.now().month + 2, 0).day;
+        maxScrollControllers = diff + remainingDaysInCurrentMonth + daysInNextMonth + 10;
+      }
+    }
+    _scrollControllers = List.generate(maxScrollControllers, (int index) => ScrollController());
 
     return Scaffold(
       key: _scaffoldKey,
@@ -647,7 +659,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with TickerProviderStat
 
           final int diff = DateTime.now().difference(firstDate).inDays;
 
-          final int addNum = DateTime(DateTime.now().year, DateTime.now().month + 1, 0).day;
+          final int remainingDaysInCurrentMonth =
+              DateTime(DateTime.now().year, DateTime.now().month + 1, 0).day - DateTime.now().day;
+
+          final int daysInNextMonth = DateTime(DateTime.now().year, DateTime.now().month + 2, 0).day;
+
+          final int addNum = remainingDaysInCurrentMonth + daysInNextMonth;
 
           final List<String> yearmonthList = <String>[];
 

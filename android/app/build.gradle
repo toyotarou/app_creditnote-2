@@ -18,7 +18,7 @@ def flutterVersionName = localProps["flutter.versionName"] ?: "1.0"
 android {
     namespace "com.example.credit_note"
 
-    compileSdk 35
+    compileSdk 36
 
     ndkVersion "27.0.12077973"
 
@@ -26,7 +26,7 @@ android {
     defaultConfig {
         applicationId "com.example.credit_note"
         minSdk       flutter.minSdkVersion
-        targetSdk    35
+        targetSdk    36
         versionCode  flutterVersionCode
         versionName  flutterVersionName
     }

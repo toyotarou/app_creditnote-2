@@ -1,7 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:isar/isar.dart';
+import 'package:isar_community/isar.dart';
 
 import '../collections/config.dart';
 import '../collections/credit.dart';
@@ -42,7 +44,7 @@ class HomeScreen extends ConsumerStatefulWidget {
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends ConsumerState<HomeScreen> with TickerProviderStateMixin {
+class _HomeScreenState extends ConsumerState<HomeScreen> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
   List<Config>? configList = <Config>[];
@@ -55,11 +57,24 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with TickerProviderStat
 
   List<CreditDetail>? creditDetailList = <CreditDetail>[];
 
-  List<ScrollController> _scrollControllers = <ScrollController>[];
+  /// 年月ごとのScrollController（build毎に生成せず使い回す）
+  final Map<String, ScrollController> _scrollControllerMap = <String, ScrollController>{};
+
+  /// 年月 -> Credit一覧（build内の全件走査をやめるための索引）
+  Map<String, List<Credit>> _creditListByYearmonth = <String, List<Credit>>{};
+
+  /// 年月 -> creditDate/creditPriceが空のCreditDetail一覧
+  Map<String, List<CreditDetail>> _blankCreditDetailListByYearmonth = <String, List<CreditDetail>>{};
+
+  /// 'creditDate|creditPrice' -> CreditDetail一覧（creditDetailDate順）
+  Map<String, List<CreditDetail>> _creditDetailListByCreditKey = <String, List<CreditDetail>>{};
+
+  /// DB変更監視
+  final List<StreamSubscription<void>> _isarWatchSubscriptions = <StreamSubscription<void>>[];
+
+  Timer? _reloadTimer;
 
   List<String> selectedYearmonthList = <String>[];
-
-  late AnimationController _animationController;
 
   List<SubscriptionItem>? subscriptionItemList = <SubscriptionItem>[];
 
@@ -70,48 +85,146 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with TickerProviderStat
   ///
   @override
   void initState() {
-    _animationController = AnimationController(duration: const Duration(seconds: 3), vsync: this);
-
-    _animationController.repeat();
-
     super.initState();
-  }
 
-  ///
-  void _init() {
-    _makeSettingConfigMap();
+    _init();
 
-    _makeCreditList();
-
-    _makeCreditItemList();
-
-    _makeCreditDetailList();
-
-    _makeSubscriptionItemList();
+    /// 以前はbuildの度に_initを呼び、setState→build→_init…と無限にDB読込・再描画を繰り返していた。
+    /// DBに変更があった時だけ再読込する方式に変更（ダイアログでの登録・削除・インポートも反映される）。
+    _isarWatchSubscriptions.addAll(<StreamSubscription<void>>[
+      widget.isar.configs.watchLazy().listen((_) => _scheduleReload()),
+      widget.isar.credits.watchLazy().listen((_) => _scheduleReload()),
+      widget.isar.creditItems.watchLazy().listen((_) => _scheduleReload()),
+      widget.isar.creditDetails.watchLazy().listen((_) => _scheduleReload()),
+      widget.isar.subscriptionItems.watchLazy().listen((_) => _scheduleReload()),
+    ]);
   }
 
   ///
   @override
-  Widget build(BuildContext context) {
-    // ignore: always_specify_types
-    Future(_init);
-
-    // ignore: always_specify_types
-    int maxScrollControllers = 1000;
-    if (settingConfigMap['start_yearmonth'] != null && settingConfigMap['start_yearmonth'] != '') {
-      final List<String> exYearmonth = settingConfigMap['start_yearmonth']!.split('-');
-      if (exYearmonth.length > 1 && exYearmonth[0] != '' && exYearmonth[1] != '') {
-        final DateTime firstDate = DateTime(exYearmonth[0].toInt(), exYearmonth[1].toInt());
-        final int diff = DateTime.now().difference(firstDate).inDays;
-        final int remainingDaysInCurrentMonth =
-            DateTime(DateTime.now().year, DateTime.now().month + 1, 0).day - DateTime.now().day;
-        final int daysInNextMonth = DateTime(DateTime.now().year, DateTime.now().month + 2, 0).day;
-        maxScrollControllers = diff + remainingDaysInCurrentMonth + daysInNextMonth + 10;
-      }
+  void dispose() {
+    for (final StreamSubscription<void> element in _isarWatchSubscriptions) {
+      element.cancel();
     }
-    // ignore: always_specify_types
-    _scrollControllers = List.generate(maxScrollControllers, (int index) => ScrollController());
 
+    _reloadTimer?.cancel();
+
+    for (final ScrollController element in _scrollControllerMap.values) {
+      element.dispose();
+    }
+
+    super.dispose();
+  }
+
+  /// 連続した書き込み（インポート等）で何度も再読込しないようにまとめる
+  void _scheduleReload() {
+    _reloadTimer?.cancel();
+
+    _reloadTimer = Timer(const Duration(milliseconds: 100), _init);
+  }
+
+  ///
+  Future<void> _init() async {
+    final List<Object?> results = await Future.wait(<Future<Object?>>[
+      widget.isar.configs.where().findAll(),
+      CreditsRepository().getCreditList(isar: widget.isar),
+      CreditItemsRepository().getCreditItemList(isar: widget.isar),
+      CreditDetailsRepository().getCreditDetailList(isar: widget.isar),
+      SubscriptionItemsRepository().getSubscriptionItemList(isar: widget.isar),
+    ]);
+
+    if (!mounted) {
+      return;
+    }
+
+    setState(() {
+      final List<Config> getConfigs = results[0]! as List<Config>;
+
+      configList = getConfigs;
+
+      for (final Config element in getConfigs) {
+        settingConfigMap[element.configKey] = element.configValue;
+      }
+
+      creditList = results[1] as List<Credit>?;
+
+      creditItemList = results[2] as List<CreditItem>?;
+
+      creditDetailList = results[3] as List<CreditDetail>?;
+
+      subscriptionItemList = results[4] as List<SubscriptionItem>?;
+
+      _makeIndexMaps();
+    });
+  }
+
+  /// 年月一覧の描画で使う索引を、データ読込時に1回だけ作る
+  void _makeIndexMaps() {
+    final Map<String, List<Credit>> creditListByYearmonth = <String, List<Credit>>{};
+    creditList?.forEach((Credit element) {
+      final List<String> exDate = element.date.split('-');
+      if (exDate.length > 1) {
+        (creditListByYearmonth['${exDate[0]}-${exDate[1]}'] ??= <Credit>[]).add(element);
+      }
+    });
+
+    final Map<String, List<CreditDetail>> blankCreditDetailListByYearmonth = <String, List<CreditDetail>>{};
+    final Map<String, List<CreditDetail>> creditDetailListByCreditKey = <String, List<CreditDetail>>{};
+    creditDetailList?.forEach((CreditDetail element) {
+      if (element.creditDate == '' && element.creditPrice == '') {
+        (blankCreditDetailListByYearmonth[element.yearmonth] ??= <CreditDetail>[]).add(element);
+      }
+
+      (creditDetailListByCreditKey['${element.creditDate}|${element.creditPrice}'] ??= <CreditDetail>[]).add(element);
+    });
+
+    for (final List<CreditDetail> element in creditDetailListByCreditKey.values) {
+      element.sort((CreditDetail a, CreditDetail b) => a.creditDetailDate.compareTo(b.creditDetailDate));
+    }
+
+    /// 同数チェック：詳細の入力数（日付・分類・金額・説明）が揃っていないクレジットが1件でもあればfalse
+    /// （以前は初期値falseのまま一度もtrueにならず、常にfalseだった）
+    bool sameNumFlagAll = true;
+    creditList?.forEach((Credit credit) {
+      int dateCount = 0;
+      int itemCount = 0;
+      int priceCount = 0;
+      int descriptionCount = 0;
+
+      for (final CreditDetail element
+          in creditDetailListByCreditKey['${credit.date}|${credit.price}'] ?? <CreditDetail>[]) {
+        if (element.creditDetailDate != '') {
+          dateCount++;
+        }
+        if (element.creditDetailItem != '') {
+          itemCount++;
+        }
+        if (element.creditDetailPrice != 0) {
+          priceCount++;
+        }
+        if (element.creditDetailDescription != '') {
+          descriptionCount++;
+        }
+      }
+
+      if (<int>{dateCount, itemCount, priceCount, descriptionCount}.length > 1) {
+        sameNumFlagAll = false;
+      }
+    });
+    allSameNumFlag = sameNumFlagAll;
+
+    _creditListByYearmonth = creditListByYearmonth;
+    _blankCreditDetailListByYearmonth = blankCreditDetailListByYearmonth;
+    _creditDetailListByCreditKey = creditDetailListByCreditKey;
+  }
+
+  ///
+  ScrollController _getScrollController(String yearmonth) =>
+      _scrollControllerMap.putIfAbsent(yearmonth, () => ScrollController());
+
+  ///
+  @override
+  Widget build(BuildContext context) {
     return Scaffold(
       key: _scaffoldKey,
       body: Stack(
@@ -628,21 +741,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with TickerProviderStat
   }
 
   ///
-  Future<void> _makeSettingConfigMap() async {
-    final IsarCollection<Config> configsCollection = widget.isar.configs;
-
-    final List<Config> getConfigs = await configsCollection.where().findAll();
-
-    setState(() {
-      configList = getConfigs;
-
-      for (final Config element in getConfigs) {
-        settingConfigMap[element.configKey] = element.configValue;
-      }
-    });
-  }
-
-  ///
   Widget _displayYearmonthList() {
     selectedYearmonthList = <String>[];
 
@@ -658,288 +756,254 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with TickerProviderStat
         if (exYearmonth[0] != '' && exYearmonth[1] != '') {
           final DateTime firstDate = DateTime(exYearmonth[0].toInt(), exYearmonth[1].toInt());
 
-          final int diff = DateTime.now().difference(firstDate).inDays;
+          /// 開始年月〜翌月末まで（以前は1日ずつループしていたのを1ヶ月ずつに変更。表示される年月は同じ）
+          final DateTime now = DateTime.now();
 
-          final int remainingDaysInCurrentMonth =
-              DateTime(DateTime.now().year, DateTime.now().month + 1, 0).day - DateTime.now().day;
+          final DateTime lastDate = DateTime(now.year, now.month + 2, 0);
 
-          final int daysInNextMonth = DateTime(DateTime.now().year, DateTime.now().month + 2, 0).day;
+          for (DateTime month = DateTime(firstDate.year, firstDate.month);
+              !month.isAfter(lastDate);
+              month = DateTime(month.year, month.month + 1)) {
+            final String yearmonth = month.yyyymm;
 
-          final int addNum = remainingDaysInCurrentMonth + daysInNextMonth;
+            //===============================
+            final List<Credit> creList = List<Credit>.of(_creditListByYearmonth[yearmonth] ?? <Credit>[]);
+            int sum = 0;
+            for (final Credit element in creList) {
+              sum += element.price;
+            }
+            //===============================
 
-          final List<String> yearmonthList = <String>[];
+            //===============================
+            final List<CreditDetail> itemBlankCreditDetailList =
+                List<CreditDetail>.of(_blankCreditDetailListByYearmonth[yearmonth] ?? <CreditDetail>[]);
+            //===============================
 
-          for (int i = 0; i <= (diff + addNum); i++) {
-            if (i < _scrollControllers.length) {
-              final String yearmonth = firstDate.add(Duration(days: i)).yyyymm;
+            list.add(Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(border: Border(bottom: BorderSide(color: Colors.white.withOpacity(0.3)))),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  /////////////
 
-              if (!yearmonthList.contains(yearmonth)) {
-                //===============================
-                int sum = 0;
-                final List<Credit> creList = <Credit>[];
-                creditList?.forEach((Credit element) {
-                  final List<String> exDate = element.date.split('-');
-                  if (yearmonth == '${exDate[0]}-${exDate[1]}') {
-                    sum += element.price;
-                    creList.add(element);
-                  }
-                });
-                //===============================
-
-                //===============================
-                final List<CreditDetail> itemBlankCreditDetailList = <CreditDetail>[];
-                creditDetailList?.forEach((CreditDetail element) {
-                  if (yearmonth == element.yearmonth) {
-                    if (element.creditDate == '' && element.creditPrice == '') {
-                      itemBlankCreditDetailList.add(element);
-                    }
-                  }
-                });
-                //===============================
-
-                list.add(Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(border: Border(bottom: BorderSide(color: Colors.white.withOpacity(0.3)))),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      /////////////
-
-                      SizedBox(
-                        width: 80,
-                        child: Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 2),
-                                    decoration: BoxDecoration(
-                                        color: (yearmonth == homeListSelectedYearmonth)
-                                            ? Colors.yellowAccent.withOpacity(0.3)
-                                            : Colors.transparent),
-                                    child: Text(yearmonth),
-                                  ),
-                                  const SizedBox(height: 5),
-                                  Container(
-                                    alignment: Alignment.topRight,
-                                    child: GestureDetector(
-                                      onTap: () {
-                                        ref.read(appParamProvider.notifier).setInputButtonClicked(flag: false);
-
-                                        CreditDialog(
-                                          context: context,
-                                          widget: CreditInputAlert(
-                                            isar: widget.isar,
-                                            date: DateTime.parse('$yearmonth-01 00:00:00'),
-                                            creditList: creList,
-                                            creditBlankCreditDetailList: itemBlankCreditDetailList,
-                                          ),
-                                        );
-                                      },
-                                      child: Icon(Icons.input, color: Colors.greenAccent.withOpacity(0.4)),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 10),
-                                  Container(
-                                    alignment: Alignment.topRight,
-                                    child: GestureDetector(
-                                      onTap: () {
-                                        ref
-                                            .read(appParamProvider.notifier)
-                                            .setHomeListSelectedYearmonth(yearmonth: yearmonth);
-
-                                        _scaffoldKey.currentState!.openEndDrawer();
-                                      },
-                                      child: Icon(Icons.list, color: Colors.greenAccent.withOpacity(0.4)),
-                                    ),
-                                  ),
-                                ],
+                  SizedBox(
+                    width: 80,
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Container(
+                                padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 2),
+                                decoration: BoxDecoration(
+                                    color: (yearmonth == homeListSelectedYearmonth)
+                                        ? Colors.yellowAccent.withOpacity(0.3)
+                                        : Colors.transparent),
+                                child: Text(yearmonth),
                               ),
-                            ),
-                            const SizedBox(width: 20),
-                          ],
-                        ),
-                      ),
+                              const SizedBox(height: 5),
+                              Container(
+                                alignment: Alignment.topRight,
+                                child: GestureDetector(
+                                  onTap: () {
+                                    ref.read(appParamProvider.notifier).setInputButtonClicked(flag: false);
 
-                      /////////////
-
-                      Expanded(
-                        child: Container(
-                          height: context.screenSize.height / 10,
-                          decoration: BoxDecoration(border: Border.all(color: Colors.white.withOpacity(0.2))),
-                          child: Scrollbar(
-                            thumbVisibility: true,
-                            controller: _scrollControllers[i],
-                            child: ListView.separated(
-                              controller: _scrollControllers[i],
-                              itemBuilder: (BuildContext context, int index) {
-                                //-----------------------------
-                                final List<CreditDetail> creDetList = <CreditDetail>[];
-                                creditDetailList?.forEach((CreditDetail element) {
-                                  if (element.creditDate == creList[index].date &&
-                                      element.creditPrice == creList[index].price.toString()) {
-                                    creDetList.add(element);
-                                  }
-                                });
-                                //-----------------------------
-
-                                creDetList.sort((CreditDetail a, CreditDetail b) =>
-                                    a.creditDetailDate.compareTo(b.creditDetailDate));
-
-                                ////////////////////////// 同数チェック
-                                int inputedCreditDetailDateCount = 0;
-                                int inputedCreditDetailItemCount = 0;
-                                int inputedCreditDetailPriceCount = 0;
-                                int inputedCreditDetailDescriptionCount = 0;
-                                ////////////////////////// 同数チェック
-
-                                int sum = 0;
-                                for (final CreditDetail element in creDetList) {
-                                  sum += element.creditDetailPrice;
-
-                                  ////////////////////////// 同数チェック
-                                  if (element.creditDetailDate != '') {
-                                    inputedCreditDetailDateCount++;
-                                  }
-                                  if (element.creditDetailItem != '') {
-                                    inputedCreditDetailItemCount++;
-                                  }
-                                  if (element.creditDetailPrice != 0) {
-                                    inputedCreditDetailPriceCount++;
-                                  }
-                                  if (element.creditDetailDescription != '') {
-                                    inputedCreditDetailDescriptionCount++;
-                                  }
-                                  ////////////////////////// 同数チェック
-                                }
-
-                                ////////////////////////// 同数チェック
-                                final Map<int, String> countCheck = <int, String>{};
-                                countCheck[inputedCreditDetailDateCount] = '';
-                                countCheck[inputedCreditDetailItemCount] = '';
-                                countCheck[inputedCreditDetailPriceCount] = '';
-                                countCheck[inputedCreditDetailDescriptionCount] = '';
-                                final bool sameNumFlag;
-                                if (countCheck.length > 1) {
-                                  sameNumFlag = false;
-                                } else {
-                                  sameNumFlag = true;
-                                }
-
-                                if (!sameNumFlag) {
-                                  allSameNumFlag = sameNumFlag;
-                                }
-
-                                ////////////////////////// 同数チェック
-
-                                return Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                                  decoration: BoxDecoration(
-                                      border: Border(bottom: BorderSide(color: Colors.white.withOpacity(0.3)))),
-                                  child: Row(
-                                    children: <Widget>[
-                                      //------------------
-
-                                      SizedBox(
-                                        width: 30,
-                                        child: Text(
-                                          DateTime.parse('${creList[index].date} 00:00:00')
-                                              .day
-                                              .toString()
-                                              .padLeft(2, '0'),
-                                        ),
+                                    CreditDialog(
+                                      context: context,
+                                      widget: CreditInputAlert(
+                                        isar: widget.isar,
+                                        date: DateTime.parse('$yearmonth-01 00:00:00'),
+                                        creditList: creList,
+                                        creditBlankCreditDetailList: itemBlankCreditDetailList,
                                       ),
+                                    );
+                                  },
+                                  child: Icon(Icons.input, color: Colors.greenAccent.withOpacity(0.4)),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              Container(
+                                alignment: Alignment.topRight,
+                                child: GestureDetector(
+                                  onTap: () {
+                                    ref
+                                        .read(appParamProvider.notifier)
+                                        .setHomeListSelectedYearmonth(yearmonth: yearmonth);
 
-                                      //------------------
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: <Widget>[
-                                            Text(
-                                              creList[index].name,
-                                              style: const TextStyle(color: Colors.grey),
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                            Container(
-                                              alignment: Alignment.topRight,
-                                              child: Text(creList[index].price.toString().toCurrency()),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-
-                                      //------------------
-
-                                      const SizedBox(width: 10),
-
-                                      //------------------
-                                      GestureDetector(
-                                        onTap: () {
-                                          ref.read(appParamProvider.notifier).setInputButtonClicked(flag: false);
-
-                                          CreditDialog(
-                                            context: context,
-                                            widget: CreditDetailInputAlert(
-                                              isar: widget.isar,
-                                              creditDate: DateTime.parse('${creList[index].date} 00:00:00'),
-                                              creditPrice: creList[index].price,
-                                              creditItemList: creditItemList ?? <CreditItem>[],
-                                              creditDetailList: creDetList,
-                                            ),
-                                          );
-                                        },
-                                        child: Icon(Icons.input, size: 20, color: Colors.greenAccent.withOpacity(0.4)),
-                                      ),
-
-                                      //------------------
-
-                                      const SizedBox(width: 10),
-
-                                      //------------------
-
-                                      Container(
-                                        width: 10,
-                                        height: 10,
-                                        decoration: BoxDecoration(
-                                          color: (creList[index].price == sum)
-                                              ? sameNumFlag
-                                                  ? Colors.greenAccent.withOpacity(0.3)
-                                                  : Colors.yellowAccent.withOpacity(0.3)
-                                              : Colors.black.withOpacity(0.3),
-                                          borderRadius: BorderRadius.circular(10),
-                                        ),
-                                      ),
-
-                                      //------------------
-                                    ],
-                                  ),
-                                );
-                              },
-                              separatorBuilder: (BuildContext context, int index) => Container(),
-                              itemCount: creList.length,
-                            ),
+                                    _scaffoldKey.currentState!.openEndDrawer();
+                                  },
+                                  child: Icon(Icons.list, color: Colors.greenAccent.withOpacity(0.4)),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ),
-
-                      /////////////
-
-                      Container(width: 60, alignment: Alignment.topRight, child: Text(sum.toString().toCurrency())),
-
-                      /////////////
-                    ],
+                        const SizedBox(width: 20),
+                      ],
+                    ),
                   ),
-                ));
 
-                if (creList.isNotEmpty) {
-                  selectedYearmonthList.add(yearmonth);
-                }
-              }
+                  /////////////
 
-              yearmonthList.add(yearmonth);
+                  Expanded(
+                    child: Container(
+                      height: context.screenSize.height / 10,
+                      decoration: BoxDecoration(border: Border.all(color: Colors.white.withOpacity(0.2))),
+                      child: Scrollbar(
+                        thumbVisibility: true,
+                        controller: _getScrollController(yearmonth),
+                        child: ListView.separated(
+                          controller: _getScrollController(yearmonth),
+                          itemBuilder: (BuildContext context, int index) {
+                            //-----------------------------
+                            /// 索引から取得（creditDetailDate順にソート済み）
+                            final List<CreditDetail> creDetList = List<CreditDetail>.of(
+                                _creditDetailListByCreditKey['${creList[index].date}|${creList[index].price}'] ??
+                                    <CreditDetail>[]);
+                            //-----------------------------
+
+                            ////////////////////////// 同数チェック
+                            int inputedCreditDetailDateCount = 0;
+                            int inputedCreditDetailItemCount = 0;
+                            int inputedCreditDetailPriceCount = 0;
+                            int inputedCreditDetailDescriptionCount = 0;
+                            ////////////////////////// 同数チェック
+
+                            int sum = 0;
+                            for (final CreditDetail element in creDetList) {
+                              sum += element.creditDetailPrice;
+
+                              ////////////////////////// 同数チェック
+                              if (element.creditDetailDate != '') {
+                                inputedCreditDetailDateCount++;
+                              }
+                              if (element.creditDetailItem != '') {
+                                inputedCreditDetailItemCount++;
+                              }
+                              if (element.creditDetailPrice != 0) {
+                                inputedCreditDetailPriceCount++;
+                              }
+                              if (element.creditDetailDescription != '') {
+                                inputedCreditDetailDescriptionCount++;
+                              }
+                              ////////////////////////// 同数チェック
+                            }
+
+                            ////////////////////////// 同数チェック
+                            final Map<int, String> countCheck = <int, String>{};
+                            countCheck[inputedCreditDetailDateCount] = '';
+                            countCheck[inputedCreditDetailItemCount] = '';
+                            countCheck[inputedCreditDetailPriceCount] = '';
+                            countCheck[inputedCreditDetailDescriptionCount] = '';
+                            final bool sameNumFlag;
+                            if (countCheck.length > 1) {
+                              sameNumFlag = false;
+                            } else {
+                              sameNumFlag = true;
+                            }
+
+                            ////////////////////////// 同数チェック
+
+                            return Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                              decoration: BoxDecoration(
+                                  border: Border(bottom: BorderSide(color: Colors.white.withOpacity(0.3)))),
+                              child: Row(
+                                children: <Widget>[
+                                  Container(
+                                    width: 10,
+                                    height: 10,
+                                    decoration: BoxDecoration(
+                                      color: (creList[index].price == sum)
+                                          ? sameNumFlag
+                                              ? Colors.greenAccent.withOpacity(0.3)
+                                              : Colors.yellowAccent.withOpacity(0.3)
+                                          : Colors.black.withOpacity(0.3),
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                  ),
+
+                                  //------------------
+                                  const SizedBox(width: 10),
+
+                                  //------------------
+
+                                  SizedBox(
+                                    width: 30,
+                                    child: Text(
+                                      DateTime.parse('${creList[index].date} 00:00:00').day.toString().padLeft(2, '0'),
+                                    ),
+                                  ),
+
+                                  //------------------
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: <Widget>[
+                                        Text(
+                                          creList[index].name,
+                                          style: const TextStyle(color: Colors.grey),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                        Container(
+                                          alignment: Alignment.topRight,
+                                          child: Text(creList[index].price.toString().toCurrency()),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+
+                                  //------------------
+
+                                  const SizedBox(width: 10),
+
+                                  //------------------
+                                  GestureDetector(
+                                    onTap: () {
+                                      ref.read(appParamProvider.notifier).setInputButtonClicked(flag: false);
+
+                                      CreditDialog(
+                                        context: context,
+                                        widget: CreditDetailInputAlert(
+                                          isar: widget.isar,
+                                          creditDate: DateTime.parse('${creList[index].date} 00:00:00'),
+                                          creditPrice: creList[index].price,
+                                          creditItemList: creditItemList ?? <CreditItem>[],
+                                          creditDetailList: creDetList,
+                                        ),
+                                      );
+                                    },
+                                    child: Icon(Icons.input, size: 20, color: Colors.greenAccent.withOpacity(0.4)),
+                                  ),
+
+                                  //------------------
+
+                                  const SizedBox(width: 10),
+                                ],
+                              ),
+                            );
+                          },
+                          separatorBuilder: (BuildContext context, int index) => Container(),
+                          itemCount: creList.length,
+                        ),
+                      ),
+                    ),
+                  ),
+
+                  /////////////
+
+                  Container(width: 60, alignment: Alignment.topRight, child: Text(sum.toString().toCurrency())),
+
+                  /////////////
+                ],
+              ),
+            ));
+
+            if (creList.isNotEmpty) {
+              selectedYearmonthList.add(yearmonth);
             }
           }
         }
@@ -958,24 +1022,4 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with TickerProviderStat
       ],
     );
   }
-
-  ///
-  Future<void> _makeCreditList() async => CreditsRepository()
-      .getCreditList(isar: widget.isar)
-      .then((List<Credit>? value) => setState(() => creditList = value));
-
-  ///
-  Future<void> _makeCreditItemList() async => CreditItemsRepository()
-      .getCreditItemList(isar: widget.isar)
-      .then((List<CreditItem>? value) => setState(() => creditItemList = value));
-
-  ///
-  Future<void> _makeCreditDetailList() async => CreditDetailsRepository()
-      .getCreditDetailList(isar: widget.isar)
-      .then((List<CreditDetail>? value) => setState(() => creditDetailList = value));
-
-  ///
-  Future<void> _makeSubscriptionItemList() async => SubscriptionItemsRepository()
-      .getSubscriptionItemList(isar: widget.isar)
-      .then((List<SubscriptionItem>? value) => setState(() => subscriptionItemList = value));
 }

@@ -44,7 +44,7 @@ const CreditItemSchema = CollectionSchema(
   getId: _creditItemGetId,
   getLinks: _creditItemGetLinks,
   attach: _creditItemAttach,
-  version: '3.1.0+1',
+  version: '3.2.1',
 );
 
 int _creditItemEstimateSize(

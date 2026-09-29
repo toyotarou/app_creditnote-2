@@ -1,4 +1,4 @@
-import 'package:isar/isar.dart';
+import 'package:isar_community/isar.dart';
 
 import '../collections/subscription_item.dart';
 
@@ -27,9 +27,10 @@ class SubscriptionItemsRepository {
   Future<void> inputSubscriptionItemList(
       {required Isar isar,
       required List<SubscriptionItem> subscriptionItemList}) async {
-    for (final SubscriptionItem element in subscriptionItemList) {
-      inputSubscriptionItem(isar: isar, subscriptionItem: element);
-    }
+    final IsarCollection<SubscriptionItem> subscriptionItemsCollection =
+        getCollection(isar: isar);
+    await isar.writeTxn(
+        () async => subscriptionItemsCollection.putAll(subscriptionItemList));
   }
 
   ///

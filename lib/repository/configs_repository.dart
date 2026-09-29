@@ -1,4 +1,4 @@
-import 'package:isar/isar.dart';
+import 'package:isar_community/isar.dart';
 
 import '../collections/config.dart';
 
@@ -22,9 +22,8 @@ class ConfigsRepository {
   ///
   Future<void> inputConfigList(
       {required Isar isar, required List<Config> configList}) async {
-    for (final Config element in configList) {
-      inputConfig(isar: isar, config: element);
-    }
+    final IsarCollection<Config> configsCollection = getCollection(isar: isar);
+    await isar.writeTxn(() async => configsCollection.putAll(configList));
   }
 
   ///

@@ -1,0 +1,10 @@
+# isar_community_generator は freezed / riverpod_generator と依存(analyzer, source_gen)が衝突するため導入していない。
+# そのため lib/collections/*.g.dart は手元の生成済みファイルをそのまま使う。
+# build_runner 実行時にこれらが削除・上書きされないよう、生成対象から除外する。
+targets:
+  $default:
+    builders:
+      source_gen:combining_builder:
+        generate_for:
+          exclude:
+            - lib/collections/**

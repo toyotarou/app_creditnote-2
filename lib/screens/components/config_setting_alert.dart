@@ -1,6 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:isar/isar.dart';
+import 'package:isar_community/isar.dart';
 
 import '../../collections/config.dart';
 import '../../collections/credit_detail.dart';
@@ -33,6 +35,31 @@ class _ConfigSettingAlertState extends ConsumerState<ConfigSettingAlert> {
 
   List<CreditItem>? creditItemList = <CreditItem>[];
 
+  StreamSubscription<void>? _configWatchSubscription;
+
+  ///
+  @override
+  void initState() {
+    super.initState();
+
+    _init();
+
+    /// 以前はbuildの度に_initを呼び無限に再読込していた。configsが変わった時だけ再読込する。
+    _configWatchSubscription = widget.isar.configs.watchLazy().listen((_) {
+      if (mounted) {
+        makeSettingConfigMap();
+      }
+    });
+  }
+
+  ///
+  @override
+  void dispose() {
+    _configWatchSubscription?.cancel();
+
+    super.dispose();
+  }
+
   ///
   void _init() {
     makeSettingConfigMap();
@@ -43,9 +70,6 @@ class _ConfigSettingAlertState extends ConsumerState<ConfigSettingAlert> {
   ///
   @override
   Widget build(BuildContext context) {
-    // ignore: always_specify_types
-    Future(_init);
-
     return AlertDialog(
       titlePadding: EdgeInsets.zero,
       contentPadding: EdgeInsets.zero,
@@ -235,6 +259,10 @@ class _ConfigSettingAlertState extends ConsumerState<ConfigSettingAlert> {
     await ConfigsRepository()
         .getConfigList(isar: widget.isar)
         .then((List<Config>? value) {
+      if (!mounted) {
+        return;
+      }
+
       setState(() {
         configList = value;
 
@@ -299,6 +327,9 @@ class _ConfigSettingAlertState extends ConsumerState<ConfigSettingAlert> {
 
   ///
   Future<void> _makeCreditItemList() async =>
-      CreditItemsRepository().getCreditItemList(isar: widget.isar).then(
-          (List<CreditItem>? value) => setState(() => creditItemList = value));
+      CreditItemsRepository().getCreditItemList(isar: widget.isar).then((List<CreditItem>? value) {
+        if (mounted) {
+          setState(() => creditItemList = value);
+        }
+      });
 }

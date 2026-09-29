@@ -1,4 +1,4 @@
-import 'package:isar/isar.dart';
+import 'package:isar_community/isar.dart';
 
 import '../collections/credit.dart';
 
@@ -26,9 +26,8 @@ class CreditsRepository {
   ///
   Future<void> inputCreditList(
       {required Isar isar, required List<Credit> creditList}) async {
-    for (final Credit element in creditList) {
-      inputCredit(isar: isar, credit: element);
-    }
+    final IsarCollection<Credit> creditsCollection = getCollection(isar: isar);
+    await isar.writeTxn(() async => creditsCollection.putAll(creditList));
   }
 
   ///
@@ -47,9 +46,8 @@ class CreditsRepository {
   ///
   Future<void> deleteCreditList(
       {required Isar isar, required List<Credit> creditList}) async {
-    for (final Credit element in creditList) {
-      deleteCredit(isar: isar, id: element.id);
-    }
+    final IsarCollection<Credit> creditsCollection = getCollection(isar: isar);
+    await isar.writeTxn(() async => creditsCollection.deleteAll(creditList.map((Credit e) => e.id).toList()));
   }
 
   ///

@@ -39,7 +39,7 @@ const ConfigSchema = CollectionSchema(
   getId: _configGetId,
   getLinks: _configGetLinks,
   attach: _configAttach,
-  version: '3.1.0+1',
+  version: '3.2.1',
 );
 
 int _configEstimateSize(

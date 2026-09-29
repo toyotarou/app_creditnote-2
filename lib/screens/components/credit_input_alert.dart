@@ -2,7 +2,7 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:isar/isar.dart';
+import 'package:isar_community/isar.dart';
 
 import '../../collections/credit.dart';
 import '../../collections/credit_detail.dart';
@@ -395,13 +395,19 @@ class _CreditInputAlertState extends ConsumerState<CreditInputAlert> {
       final Map<String, dynamic> param = <String, dynamic>{};
       param['date'] = element.date;
       param['price'] = element.price.toString();
-      CreditDetailsRepository().getCreditDetailListByDateAndPrice(isar: widget.isar, param: param).then(
-          (List<CreditDetail>? value) async => widget.isar.writeTxn(
-              () async => value?.forEach((CreditDetail element2) => CreditDetailsRepository().updateCreditDetail(
-                  isar: widget.isar,
-                  creditDetail: element2
-                    ..creditDate = ''
-                    ..creditPrice = ''))));
+      /// 書き込み完了まで待つ（以前はawait無しで、完了前に次の処理へ進んでいた）
+      final List<CreditDetail>? value =
+          await CreditDetailsRepository().getCreditDetailListByDateAndPrice(isar: widget.isar, param: param);
+
+      if (value != null && value.isNotEmpty) {
+        await widget.isar.writeTxn(() async => CreditDetailsRepository().updateCreditDetailList(
+            isar: widget.isar,
+            creditDetailList: value
+                .map((CreditDetail element2) => element2
+                  ..creditDate = ''
+                  ..creditPrice = '')
+                .toList()));
+      }
     }
     //---------------------------//
 

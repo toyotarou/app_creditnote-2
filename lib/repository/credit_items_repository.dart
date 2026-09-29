@@ -1,4 +1,4 @@
-import 'package:isar/isar.dart';
+import 'package:isar_community/isar.dart';
 
 import '../collections/credit_item.dart';
 
@@ -25,9 +25,10 @@ class CreditItemsRepository {
   ///
   Future<void> inputCreditItemList(
       {required Isar isar, required List<CreditItem> creditItemList}) async {
-    for (final CreditItem element in creditItemList) {
-      inputCreditItem(isar: isar, creditItem: element);
-    }
+    final IsarCollection<CreditItem> creditItemsCollection =
+        getCollection(isar: isar);
+    await isar.writeTxn(
+        () async => creditItemsCollection.putAll(creditItemList));
   }
 
   ///

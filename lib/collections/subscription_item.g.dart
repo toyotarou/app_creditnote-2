@@ -34,7 +34,7 @@ const SubscriptionItemSchema = CollectionSchema(
   getId: _subscriptionItemGetId,
   getLinks: _subscriptionItemGetLinks,
   attach: _subscriptionItemAttach,
-  version: '3.1.0+1',
+  version: '3.2.1',
 );
 
 int _subscriptionItemEstimateSize(

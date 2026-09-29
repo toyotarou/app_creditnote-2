@@ -104,7 +104,7 @@ const CreditDetailSchema = CollectionSchema(
   getId: _creditDetailGetId,
   getLinks: _creditDetailGetLinks,
   attach: _creditDetailAttach,
-  version: '3.1.0+1',
+  version: '3.2.1',
 );
 
 int _creditDetailEstimateSize(

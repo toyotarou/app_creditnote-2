@@ -1,4 +1,4 @@
-import 'package:isar/isar.dart';
+import 'package:isar_community/isar.dart';
 
 import '../collections/credit_detail.dart';
 
@@ -42,9 +42,10 @@ class CreditDetailsRepository {
   Future<void> inputCreditDetailList(
       {required Isar isar,
       required List<CreditDetail> creditDetailList}) async {
-    for (final CreditDetail element in creditDetailList) {
-      inputCreditDetail(isar: isar, creditDetail: element);
-    }
+    final IsarCollection<CreditDetail> creditDetailsCollection =
+        getCollection(isar: isar);
+    await isar.writeTxn(
+        () async => creditDetailsCollection.putAll(creditDetailList));
   }
 
   ///
@@ -59,9 +60,9 @@ class CreditDetailsRepository {
   Future<void> updateCreditDetailList(
       {required Isar isar,
       required List<CreditDetail> creditDetailList}) async {
-    for (final CreditDetail element in creditDetailList) {
-      updateCreditDetail(isar: isar, creditDetail: element);
-    }
+    final IsarCollection<CreditDetail> creditDetailsCollection =
+        getCollection(isar: isar);
+    await creditDetailsCollection.putAll(creditDetailList);
   }
 
   ///
@@ -76,8 +77,14 @@ class CreditDetailsRepository {
   Future<void> deleteCreditDetailList(
       {required Isar isar,
       required List<CreditDetail>? creditDetailList}) async {
-    creditDetailList?.forEach((CreditDetail element) =>
-        deleteCreditDetail(isar: isar, id: element.id));
+    if (creditDetailList == null || creditDetailList.isEmpty) {
+      return;
+    }
+
+    final IsarCollection<CreditDetail> creditDetailsCollection =
+        getCollection(isar: isar);
+    await isar.writeTxn(() async => creditDetailsCollection.deleteAll(
+        creditDetailList.map((CreditDetail e) => e.id).toList()));
   }
 
   ///

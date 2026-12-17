@@ -27,6 +27,7 @@ import 'components/csv_data/data_export_alert.dart';
 import 'components/csv_data/data_import_alert.dart';
 import 'components/download_data_list_alert.dart';
 import 'components/monthly_credit_item_list_alert.dart';
+import 'components/monthly_credit_price_line_chart_alert.dart';
 import 'components/parts/back_ground_image.dart';
 import 'components/parts/credit_dialog.dart';
 import 'components/parts/error_dialog.dart';
@@ -74,6 +75,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   Timer? _reloadTimer;
 
+  /// 年月一覧（メイン画面）のScrollController（リフレッシュ時に最上部へ戻すため）
+  final ScrollController _yearmonthListScrollController = ScrollController();
+
+  /// 年ボタンで選んだ年
+  int? _selectedYear;
+
+  /// 年 -> その年の最初の行の目印（年ボタンでここまでスクロールする）
+  final Map<int, GlobalKey> _yearFirstRowKeyMap = <int, GlobalKey>{};
+
   List<String> selectedYearmonthList = <String>[];
 
   List<SubscriptionItem>? subscriptionItemList = <SubscriptionItem>[];
@@ -112,6 +122,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     for (final ScrollController element in _scrollControllerMap.values) {
       element.dispose();
     }
+
+    _yearmonthListScrollController.dispose();
 
     super.dispose();
   }
@@ -247,6 +259,36 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       const Text('Credit Note'),
                       Row(
                         children: <Widget>[
+                          /// リフレッシュ：DBを読み直して一覧を描き直す
+                          IconButton(
+                            onPressed: () {
+                              /// 最上部へ戻すので、年ボタンの選択も外す
+                              setState(() => _selectedYear = null);
+
+                              _init();
+
+                              /// 画面最上部へスクロール
+                              if (_yearmonthListScrollController.hasClients) {
+                                _yearmonthListScrollController.animateTo(
+                                  0,
+                                  duration: const Duration(milliseconds: 300),
+                                  curve: Curves.easeOut,
+                                );
+                              }
+                            },
+                            icon: Icon(Icons.refresh, color: Colors.greenAccent.withOpacity(0.4), size: 20),
+                          ),
+
+                          /// 月ごとの使用金額の折れ線グラフ
+                          IconButton(
+                            onPressed: () {
+                              CreditDialog(
+                                context: context,
+                                widget: MonthlyCreditPriceLineChartAlert(creditList: creditList ?? <Credit>[]),
+                              );
+                            },
+                            icon: Icon(Icons.stacked_line_chart, color: Colors.greenAccent.withOpacity(0.4), size: 20),
+                          ),
                           IconButton(
                             onPressed: () {
                               if (creditDetailList!.isNotEmpty) {
@@ -284,6 +326,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     ],
                   ),
                 ),
+
+                /// 年ボタン（白いベルトの下）
+                if (settingConfigMap['start_yearmonth'] != null) _displayYearButtonList(),
                 if (settingConfigMap['start_yearmonth'] != null) ...<Widget>[Expanded(child: _displayYearmonthList())],
               ],
             ),
@@ -761,6 +806,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
           final DateTime lastDate = DateTime(now.year, now.month + 2, 0);
 
+          /// 目印を付け終わった年
+          final Set<int> yearFirstRowKeyAddedSet = <int>{};
+
           for (DateTime month = DateTime(firstDate.year, firstDate.month);
               !month.isAfter(lastDate);
               month = DateTime(month.year, month.month + 1)) {
@@ -779,7 +827,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 List<CreditDetail>.of(_blankCreditDetailListByYearmonth[yearmonth] ?? <CreditDetail>[]);
             //===============================
 
+            /// その年の最初の行に目印を付ける（年ボタンでここまでスクロールする）
+            GlobalKey? yearFirstRowKey;
+            if (!yearFirstRowKeyAddedSet.contains(month.year)) {
+              yearFirstRowKeyAddedSet.add(month.year);
+              yearFirstRowKey = _yearFirstRowKeyMap.putIfAbsent(month.year, () => GlobalKey());
+            }
+
             list.add(Container(
+              key: yearFirstRowKey,
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(border: Border(bottom: BorderSide(color: Colors.white.withOpacity(0.3)))),
               child: Row(
@@ -1011,15 +1067,143 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     }
 
     return CustomScrollView(
+      controller: _yearmonthListScrollController,
       slivers: <Widget>[
-        SliverList(
-          delegate: SliverChildBuilderDelegate(
-            (BuildContext context, int index) =>
-                DefaultTextStyle(style: const TextStyle(fontFamily: 'KiwiMaru', fontSize: 12), child: list[index]),
-            childCount: list.length,
+        /// 年ボタンで画面外の年までスクロールできるよう、行を最初から全部作っておく
+        /// （SliverList は見えている行しか作らないため、画面外の年の目印が見つからない）
+        // SliverList(
+        //   delegate: SliverChildBuilderDelegate(
+        //     (BuildContext context, int index) =>
+        //         DefaultTextStyle(style: const TextStyle(fontFamily: 'KiwiMaru', fontSize: 12), child: list[index]),
+        //     childCount: list.length,
+        //   ),
+        // ),
+        SliverToBoxAdapter(
+          child: DefaultTextStyle(
+            style: const TextStyle(fontFamily: 'KiwiMaru', fontSize: 12),
+            child: Column(children: list),
           ),
         ),
       ],
+    );
+  }
+
+  ///
+  Widget _displayYearButtonList() {
+    final List<int> yearList = <int>[];
+
+    if (settingConfigMap['start_yearmonth'] != null && settingConfigMap['start_yearmonth'] != '') {
+      final List<String> exYearmonth = settingConfigMap['start_yearmonth']!.split('-');
+
+      if (exYearmonth.length > 1 && exYearmonth[0] != '') {
+        /// 年月一覧と同じく、開始年〜翌月末の年まで
+        final DateTime now = DateTime.now();
+
+        final int lastYear = DateTime(now.year, now.month + 2, 0).year;
+
+        for (int year = exYearmonth[0].toInt(); year <= lastYear; year++) {
+          yearList.add(year);
+        }
+      }
+    }
+
+    /// 年が増えたら横にスクロールする（左端から並べる）
+    return Container(
+      alignment: Alignment.centerLeft,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 8),
+        child: Row(
+          children: <Widget>[
+            for (final int year in yearList)
+              _YearButton(label: year.toString(), selected: _selectedYear == year, onTap: () => _onTapYear(year)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 年ボタン押下：その年の最初の行までスクロールする
+  /// 同じ年をもう一度押したら、選択を外して画面最上部へスクロールする
+  void _onTapYear(int year) {
+    if (_selectedYear == year) {
+      setState(() => _selectedYear = null);
+
+      if (_yearmonthListScrollController.hasClients) {
+        _yearmonthListScrollController.animateTo(
+          0,
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOut,
+        );
+      }
+
+      return;
+    }
+
+    setState(() => _selectedYear = year);
+
+    final BuildContext? rowContext = _yearFirstRowKeyMap[year]?.currentContext;
+
+    if (rowContext != null) {
+      Scrollable.ensureVisible(
+        rowContext,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOut,
+      );
+    }
+  }
+}
+
+/// 年ボタン（押している間は少し縮んで色が変わり、選ばれている間は色が付く）
+/// app_invest_cost_history_link の FilterButton と同じ作り
+class _YearButton extends StatefulWidget {
+  const _YearButton({required this.label, required this.selected, required this.onTap});
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  State<_YearButton> createState() => _YearButtonState();
+}
+
+class _YearButtonState extends State<_YearButton> {
+  bool pressed = false;
+
+  ///
+  @override
+  Widget build(BuildContext context) {
+    Color bgColor = Colors.transparent;
+    if (pressed) {
+      bgColor = Colors.white.withOpacity(0.2);
+    }
+    if (widget.selected) {
+      bgColor = Colors.yellowAccent.withOpacity(0.3);
+    }
+
+    return GestureDetector(
+      onTapDown: (_) => setState(() => pressed = true),
+      onTapUp: (_) => setState(() => pressed = false),
+      onTapCancel: () => setState(() => pressed = false),
+      onTap: widget.onTap,
+      child: AnimatedScale(
+        scale: pressed ? 0.9 : 1,
+        duration: const Duration(milliseconds: 80),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 80),
+          width: 64,
+          height: 28,
+          // 押し間違えないように、ボタンどうしの間をあける
+          margin: const EdgeInsets.symmetric(horizontal: 5),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: bgColor,
+            border: Border.all(color: Colors.white.withOpacity(0.5)),
+            borderRadius: BorderRadius.circular(5),
+          ),
+          child: Text(widget.label, style: const TextStyle(fontSize: 12, color: Colors.white)),
+        ),
+      ),
     );
   }
 }
